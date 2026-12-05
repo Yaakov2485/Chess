@@ -888,10 +888,11 @@ function buildmyass() {
         }
 
         // Escape user-supplied text so a crafted username can't inject HTML into
-        // the history table.
+        // the tables (also escapes quotes so it's safe inside an attribute).
         function esc(s) {
             return String(s == null ? '' : s)
-                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         }
 
         // ADMIN ONLY: fetch every user from the server and show them in a table.
@@ -911,15 +912,41 @@ function buildmyass() {
             if (!data.ok) { adminEl.hidden = true; return; } // server refused (not an admin)
             let rows = '';
             for (const u of data.users) {
+                // Normal users get a Delete button; admin accounts can't be deleted.
+                const action = u.isAdmin ? ''
+                    : '<button class="mini-btn del-user" data-name="' + esc(u.name) + '">Delete</button>';
                 rows += '<tr><td>' + esc(u.name) + '</td><td>' + (u.isAdmin ? 'Host' : 'player') +
-                        '</td><td>' + esc(u.createdAt) + '</td><td>' + u.games + '</td></tr>';
+                        '</td><td>' + esc(u.createdAt) + '</td><td>' + u.games + '</td><td>' + action + '</td></tr>';
             }
             adminEl.innerHTML =
                 '<h3>All users (' + data.users.length + ') — Host view</h3>' +
-                '<table><tr><th>Username</th><th>Role</th><th>Registered</th><th>Games</th></tr>' +
+                '<table><tr><th>Username</th><th>Role</th><th>Registered</th><th>Games</th><th></th></tr>' +
                 rows + '</table>' +
                 '<div class="hint">Passwords aren’t shown — they’re stored only as one-way hashes, so the real text can’t be recovered.</div>';
             adminEl.hidden = false;
+            // Wire up each Delete button (added after the HTML is in place).
+            adminEl.querySelectorAll('.del-user').forEach(function (btn) {
+                btn.addEventListener('click', function () { deleteUser(btn.getAttribute('data-name')); });
+            });
+        }
+
+        // ADMIN ONLY: delete a user, then refresh the list. Asks for confirmation
+        // first (there's no undo). Past games stay in the history.
+        async function deleteUser(name) {
+            if (!window.confirm('Delete user "' + name + '"? This cannot be undone.')) return;
+            try {
+                const res = await fetch('/admin/delete-user', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: loggedInName, password: sessionPassword, target: name })
+                });
+                const data = await res.json();
+                if (!data.ok) { window.alert(data.error || 'Could not delete that user.'); return; }
+            } catch (e) {
+                window.alert('Network error — could not delete that user.');
+                return;
+            }
+            renderAdminUsers(); // reload the table so the deleted user is gone
         }
 
         // Wire the login screen's buttons + the Enter key.

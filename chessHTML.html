@@ -10,38 +10,49 @@
        mobile browsers zoom out and shrink everything to "desktop size". -->
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <!-- The text in <title> shows up in the browser tab. -->
-  <title>Chess — You vs Computer</title>
+  <title>Chess</title>
+  <!-- A clean modern web font (falls back to system fonts if offline). -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     /* :root defines CSS "custom properties" (variables), written as --name.
        They're referenced elsewhere with var(--name). Centralizing the
        colors here means changing the theme is a one-place edit. */
     :root {
-      --light: #eeeed2;                     /* light square color */
-      --dark: #769656;                      /* dark square color */
-      --sel: #f6f669;                       /* highlight for the currently selected piece */
-      --move-dot: rgba(0,0,0,0.22);         /* small dot marking an empty legal-move square */
-      --cap-ring: rgba(0,0,0,0.30);         /* ring marking a legal CAPTURE square */
-      --last: rgba(246, 246, 105, 0.55);    /* highlight for the most recently played move */
-      --check: #e56b6f;                     /* red glow on a king that's in check */
+      /* Board colors (classic green / cream) */
+      --light: #eeeed2;
+      --dark: #6f9c53;
+      --sel: #f6f669;
+      --move-dot: rgba(20,30,10,0.28);
+      --cap-ring: rgba(20,30,10,0.35);
+      --last: rgba(246, 246, 105, 0.5);
+      --check: #e5575b;
+      /* App theme */
+      --card: #20242c;
+      --card-border: rgba(255,255,255,0.07);
+      --ink: #e8eaed;
+      --muted: #9aa0a8;
+      --accent: #5aa84f;
+      --accent-hi: #69bd5c;
+      --danger: #d9534f;
     }
     /* The universal selector `*` applies to every element. box-sizing:
        border-box makes width/height include padding+border, which avoids
        a lot of "why is this 2px too wide" surprises later in the file. */
     * { box-sizing: border-box; }
     body {
-      margin: 0;                 /* remove the browser's default page margin */
-      min-height: 100vh;         /* at least the full height of the browser viewport */
-      display: flex;             /* flexbox layout: lets us stack + center children easily */
-      flex-direction: column;    /* stack children top-to-bottom instead of side-by-side */
-      align-items: center;       /* center children horizontally */
-      justify-content: center;   /* center children vertically */
-      gap: 16px;                 /* even spacing between each direct child */
-      font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; /* fallback font list */
-      background: #302e2b;       /* dark page background, so the wooden-green board pops */
-      color: #eaeaea;            /* default (light) text color */
-      padding: 20px;             /* breathing room on small screens */
+      margin: 0;
+      min-height: 100vh;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 18px;
+      padding: 24px;
+      font-family: "Inter", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: var(--ink);
+      /* soft dark gradient backdrop so the board and cards stand out */
+      background: radial-gradient(1100px 760px at 50% -8%, #272d38 0%, #171a21 48%, #0e1014 100%) fixed;
     }
-    h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: .3px; }
+    h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: .2px; }
 
     /* #status is the "Your move." / "Checkmate!" text line. The 4 rules
        below it (#status.think / .win / .lose / .draw) are extra classes
@@ -59,17 +70,17 @@
     #status.draw  { color: #d7d7d7; font-weight: 700; } /* neutral gray for a draw */
 
     #board {
-      display: grid;                              /* CSS grid: a real rows/columns layout */
-      grid-template-columns: repeat(8, 1fr);       /* 8 equal-width columns */
-      grid-template-rows: repeat(8, 1fr);          /* 8 equal-height rows */
-      width: min(88vw, 560px);                     /* responsive: shrink on small screens, cap at 560px */
-      height: min(88vw, 560px);                    /* same value as width keeps the board perfectly square */
-      border: 4px solid #3a3a35;
-      border-radius: 6px;
-      overflow: hidden;                            /* clips square corners to the rounded border */
-      box-shadow: 0 10px 30px rgba(0,0,0,.4);       /* subtle drop shadow under the board */
-      touch-action: manipulation;                  /* tells mobile browsers "this is tap-only, no double-tap-zoom" */
-      user-select: none;                           /* stops squares/pieces from being highlighted like text on click */
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      grid-template-rows: repeat(8, 1fr);
+      width: min(86vw, 540px);
+      height: min(86vw, 540px);
+      border: 10px solid #2b2f37;                  /* chunky bezel so it reads as a physical board */
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 16px 36px rgba(0,0,0,.5), inset 0 0 0 1px rgba(0,0,0,.45);
+      touch-action: manipulation;
+      user-select: none;
     }
     /* .sq is applied to EVERY square div (there will be 64 of them, built
        by JavaScript further down). */
@@ -108,8 +119,8 @@
       position: relative; z-index: 2; /* z-index: 2 keeps the piece glyph drawn above the highlight overlays */
       will-change: transform;         /* hints the browser to prep this element for smooth transform animation (the piece slide) */
     }
-    .piece.white { color: #ffffff; text-shadow: 0 1px 1px rgba(0,0,0,.35), 2px 2px 2px rgba(0,0,0,.4); } /* dark outline so white pieces read clearly on light squares */
-    .piece.black { color: #202020; text-shadow: 0 1px 1px rgba(255,255,255,.15); }
+    .piece.white { color: #ffffff; text-shadow: 0 1px 2px rgba(0,0,0,.45), 0 0 1px rgba(0,0,0,.6); } /* soft dark halo so white pieces read on light squares */
+    .piece.black { color: #1b1b1b; text-shadow: 0 1px 1px rgba(255,255,255,.18); }
 
     /* The little dot marking an empty square you're allowed to move to. */
     .dot {
@@ -129,54 +140,76 @@
 
     .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; }
     button {
-      background: #4a8c3f; color: #fff; border: none; border-radius: 6px;
-      padding: 8px 16px; font-size: 14px; cursor: pointer; font-weight: 600;
+      background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+      color: #fff; border: none; border-radius: 9px;
+      padding: 10px 18px; font-size: 14px; cursor: pointer; font-weight: 600;
+      box-shadow: 0 2px 0 rgba(0,0,0,.25);
+      transition: filter .15s ease, transform .06s ease, background .15s ease;
     }
-    button:hover { background: #57a349; } /* :hover only applies while the mouse is over the button */
-    button.secondary { background: #555; }
-    button.secondary:hover { background: #666; }
+    button:hover  { filter: brightness(1.08); }
+    button:active { transform: translateY(1px); }
+    button.secondary { background: #3a3f49; box-shadow: 0 2px 0 rgba(0,0,0,.3); }
+    button.secondary:hover { background: #464c57; filter: none; }
+    /* small red action button (e.g. Delete in the Host panel) */
+    .mini-btn { padding: 4px 10px; font-size: 12px; border-radius: 7px; background: var(--danger); box-shadow: none; }
+    .mini-btn:hover { filter: brightness(1.12); }
 
     /* The promotion-choice popup (shown when a pawn reaches the far row
        and you must choose Queen/Rook/Bishop/Knight). It's hidden by
        default (display: none) and only shown when JS adds the "show" class. */
     .modal-back {
-      position: fixed; inset: 0; background: rgba(0,0,0,.55); /* dims the whole page behind the popup */
+      position: fixed; inset: 0; background: rgba(0,0,0,.6);
       display: none; align-items: center; justify-content: center; z-index: 50;
+      backdrop-filter: blur(2px);
     }
-    .modal-back.show { display: flex; } /* JS toggles this class to open/close the popup */
+    .modal-back.show { display: flex; }
     .modal {
-      background: #3a3a35; padding: 18px; border-radius: 10px; text-align: center;
-      box-shadow: 0 12px 40px rgba(0,0,0,.5);
+      background: var(--card); border: 1px solid var(--card-border);
+      padding: 20px; border-radius: 14px; text-align: center;
+      box-shadow: 0 18px 50px rgba(0,0,0,.6);
     }
     .modal h3 { margin: 0 0 12px; font-size: 16px; }
-    .promo-row { display: flex; gap: 8px; } /* holds the 4 promotion-choice buttons side by side */
+    .promo-row { display: flex; gap: 8px; }
     .promo-btn {
-      width: 56px; height: 56px; font-size: 38px; line-height: 1;
-      background: var(--light); color: #202020; border-radius: 6px; border: 2px solid transparent;
+      width: 58px; height: 58px; font-size: 40px; line-height: 1;
+      background: var(--light); color: #1b1b1b; border-radius: 10px;
+      border: 2px solid transparent; box-shadow: none;
     }
-    .promo-btn:hover { border-color: #4a8c3f; background: #fff; }
-    .hint { font-size: 12px; color: #a9a9a9; max-width: 560px; text-align: center; }
+    .promo-btn:hover { border-color: var(--accent); background: #fff; filter: none; }
+    .hint { font-size: 12px; color: var(--muted); max-width: 560px; text-align: center; line-height: 1.5; }
 
     /* ---- Login screen + account/history UI ---- */
     /* `:not([hidden])` so toggling the element's `hidden` attribute in JS
        actually hides it — an id selector like `#gameArea{display:flex}` would
        otherwise override the browser's default hidden styling. */
-    #loginScreen:not([hidden]) { display: flex; flex-direction: column; align-items: center; gap: 12px; }
-    #gameArea:not([hidden])    { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+    /* Login screen and game both sit on a rounded "card". :not([hidden]) so
+       toggling the hidden attribute in JS still hides them. */
+    #loginScreen:not([hidden]), #gameArea:not([hidden]) {
+      display: flex; flex-direction: column; align-items: center; gap: 16px;
+      width: min(94vw, 620px);
+      background: var(--card); border: 1px solid var(--card-border);
+      border-radius: 18px; padding: 26px 26px 30px;
+      box-shadow: 0 20px 50px rgba(0,0,0,.45);
+    }
     input[type="text"], input[type="password"] {
-      padding: 10px 12px; font-size: 15px; border-radius: 6px; border: 1px solid #555;
-      background: #262523; color: #eee; width: 220px; max-width: 80vw;
+      padding: 11px 14px; font-size: 15px; border-radius: 9px; border: 1px solid #3a3f49;
+      background: #171a20; color: var(--ink); width: 240px; max-width: 80vw; outline: none;
+      transition: border-color .15s ease, box-shadow .15s ease;
+    }
+    input[type="text"]:focus, input[type="password"]:focus {
+      border-color: var(--accent); box-shadow: 0 0 0 3px rgba(90,168,79,.25);
     }
     #loginMsg { min-height: 20px; font-size: 14px; text-align: center; }
-    #loginMsg.err { color: #e56b6f; }
-    #loginMsg.ok  { color: #8bd450; }
-    #whoami { font-size: 13px; color: #a9a9a9; }
-    #history, #adminPanel { width: min(88vw, 560px); font-size: 13px; color: #cfcfcf; }
-    #history h3, #adminPanel h3 { margin: 10px 0 4px; font-size: 14px; color: #ddd; text-align: center; }
-    #history table, #adminPanel table { width: 100%; border-collapse: collapse; }
-    #history th, #history td,
-    #adminPanel th, #adminPanel td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #3a3a35; }
-    #history .empty { text-align: center; color: #888; }
+    #loginMsg.err { color: #e5575b; }
+    #loginMsg.ok  { color: #7bd36a; }
+    #whoami { font-size: 13px; color: var(--muted); }
+    #history, #adminPanel { width: 100%; max-width: 560px; font-size: 13px; color: #cfd3d9; }
+    #history h3, #adminPanel h3 { margin: 14px 0 6px; font-size: 14px; color: #dfe3e8; text-align: center; font-weight: 600; }
+    #history table, #adminPanel table { width: 100%; border-collapse: collapse; background: #1a1d23; border-radius: 10px; overflow: hidden; }
+    #history th, #adminPanel th { text-align: left; padding: 7px 10px; background: #262b33; color: #aeb4bd; font-weight: 600; font-size: 12px; }
+    #history td, #adminPanel td { text-align: left; padding: 7px 10px; border-top: 1px solid rgba(255,255,255,.05); }
+    #history tr:nth-child(even) td, #adminPanel tr:nth-child(even) td { background: rgba(255,255,255,.02); }
+    #history .empty { text-align: center; color: #888; padding: 10px; }
     #adminPanel h3 { color: #f0c674; } /* amber heading so the Host view stands out */
   </style>
 </head>
@@ -210,8 +243,10 @@
         <div id="modeButtons" class="controls">
             <button onclick="startGame('comp'); document.getElementById('modeButtons').style.display='none'">Play vs Computer</button>
             <button onclick="startGame('person'); document.getElementById('modeButtons').style.display='none'">Play vs Person (2 players)</button>
-            <!-- Online mode: joins the Python relay server (startOnline in jschess.js). -->
-            <button onclick="startOnline(); document.getElementById('modeButtons').style.display='none'">Play Online (same network)</button>
+            <!-- Online mode: joins the relay server (startOnline in jschess.js).
+                 Works anywhere the server is reachable (e.g. the live Render URL),
+                 not just the local network. -->
+            <button onclick="startOnline(); document.getElementById('modeButtons').style.display='none'">Play Online</button>
         </div>
 
         <!-- id="title" so the script can reword the heading per mode. -->

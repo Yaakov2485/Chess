@@ -278,13 +278,14 @@ class Handler(SimpleHTTPRequestHandler):
     # ---- POST: all our "write" endpoints -------------------------
     def do_POST(self):
         route = {
-            '/register':    self.handle_register,
-            '/login':       self.handle_login,
-            '/admin/users': self.handle_admin_users,
-            '/join':        self.handle_join,
-            '/move':        self.handle_move,
-            '/reset':       self.handle_reset,
-            '/gameover':    self.handle_gameover,
+            '/register':          self.handle_register,
+            '/login':             self.handle_login,
+            '/admin/users':       self.handle_admin_users,
+            '/admin/delete-user': self.handle_admin_delete_user,
+            '/join':              self.handle_join,
+            '/move':              self.handle_move,
+            '/reset':             self.handle_reset,
+            '/gameover':          self.handle_gameover,
         }.get(self.path)
         if route:
             route()
@@ -367,6 +368,33 @@ class Handler(SimpleHTTPRequestHandler):
                 users.append({'name': uname, 'createdAt': r[1],
                               'isAdmin': bool(r[2]), 'games': games})
         self.send_json({'ok': True, 'users': users})
+
+    def handle_admin_delete_user(self):
+        """Delete one normal user — admins only. Admin accounts can't be deleted
+        (so the Host can't lock themselves out). Past games stay in the history."""
+        data = self.read_json()
+        name = (data.get('name') or '').strip()       # the admin's own name
+        password = data.get('password') or ''
+        target = (data.get('target') or '').strip()   # the user to remove
+        pwh = hash_password(password)
+        with db_lock, db_connect() as conn:
+            me = conn.execute(
+                q('SELECT is_admin FROM users WHERE name = ? AND password_hash = ?'),
+                (name, pwh)
+            ).fetchone()
+            if not me or not me[0]:
+                self.send_json({'ok': False, 'error': 'Admins only.'}, status=403)
+                return
+            trow = conn.execute(q('SELECT is_admin FROM users WHERE name = ?'), (target,)).fetchone()
+            if not trow:
+                self.send_json({'ok': False, 'error': 'No such user.'})
+                return
+            if trow[0]:
+                self.send_json({'ok': False, 'error': "Can't delete an admin account."})
+                return
+            conn.execute(q('DELETE FROM users WHERE name = ?'), (target,))
+            conn.commit()
+        self.send_json({'ok': True})
 
     # ---- online game relay ---------------------------------------
     def handle_join(self):
