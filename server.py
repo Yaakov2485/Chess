@@ -53,8 +53,38 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 # Always work relative to THIS script's folder, so launching from anywhere
 # (or double-clicking) still finds the files and the database.
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-# Where the SQLite database file lives. Defaults to next to this script, but a
-# host (like Render) can point it at a persistent disk via the CHESS_DB env var.
+
+
+def _load_env_file():
+    """Load KEY=value lines from a local .env / .env.local into the environment,
+    so DATABASE_URL works in local development. On a host like Render the real
+    environment variables are already set and these files won't exist."""
+    for fname in ('.env', '.env.local'):
+        path = os.path.join(SCRIPT_DIR, fname)
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                key, value = line.split('=', 1)
+                os.environ.setdefault(key.strip(), value.strip())
+
+
+_load_env_file()
+
+# --- Which database back-end? ------------------------------------------------
+# If DATABASE_URL is set (a Neon Postgres URL — locally via .env, or set on the
+# host), we use Postgres, which PERSISTS across restarts and redeploys. If it's
+# not set, we fall back to a local SQLite file (handy for offline development).
+DATABASE_URL = os.environ.get('DATABASE_URL')
+USE_PG = bool(DATABASE_URL)
+if USE_PG:
+    import psycopg  # the Postgres driver, only imported when we actually use it
+
+# Where the SQLite file lives (used ONLY when DATABASE_URL is not set). A host
+# can still point it at a persistent disk via the CHESS_DB env var.
 DB_PATH = os.environ.get('CHESS_DB', os.path.join(SCRIPT_DIR, 'chess.db'))
 
 # The port to listen on. Cloud hosts (like Render) tell us which port to use
@@ -77,35 +107,62 @@ ADMIN_PASSWORD = os.environ.get('ADMIN_PASSWORD', 'yaakov2009')
 db_lock = threading.Lock()
 
 
+def db_connect():
+    """Open a fresh connection to whichever back-end is active."""
+    if USE_PG:
+        return psycopg.connect(DATABASE_URL)
+    return sqlite3.connect(DB_PATH)
+
+
+def q(sql):
+    """SQLite uses `?` placeholders, Postgres uses `%s`. We write every query
+    with `?` and translate here, so the rest of the code is identical for both."""
+    return sql.replace('?', '%s') if USE_PG else sql
+
+
+# A "duplicate value" error is a different class in each driver — catch whichever
+# applies so the admin-seed and registration code works on both back-ends.
+if USE_PG:
+    DB_INTEGRITY = (psycopg.errors.IntegrityError, sqlite3.IntegrityError)
+else:
+    DB_INTEGRITY = (sqlite3.IntegrityError,)
+
+
 def init_db():
-    """Create the two tables the first time the server runs (safe to call
-    every start thanks to IF NOT EXISTS), then make sure the admin exists."""
-    with sqlite3.connect(DB_PATH) as conn:
-        # TABLE 1 — users. `UNIQUE` on both name and password_hash is what the
-        # database itself uses to forbid duplicates, on top of our own checks.
+    """Create the two tables the first time the server runs (safe to call every
+    start — IF NOT EXISTS), then make sure the admin exists. The only difference
+    between back-ends is the auto-increment id column, so we branch on that."""
+    # SERIAL (Postgres) vs INTEGER AUTOINCREMENT (SQLite) for the primary key.
+    id_col = 'id SERIAL PRIMARY KEY' if USE_PG else 'id INTEGER PRIMARY KEY AUTOINCREMENT'
+    with db_lock, db_connect() as conn:
+        # TABLE 1 — users. UNIQUE on name and password_hash forbids duplicates;
         # is_admin is 1 for the Host account, 0 for every normal user.
         conn.execute('''
             CREATE TABLE IF NOT EXISTS users (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                ''' + id_col + ''',
                 name          TEXT UNIQUE NOT NULL,
                 password_hash TEXT UNIQUE NOT NULL,
                 created_at    TEXT NOT NULL,
                 is_admin      INTEGER NOT NULL DEFAULT 0
             )
         ''')
-        # Migration: a database created BEFORE the admin feature won't have the
-        # is_admin column yet. Add it if it's missing, so existing data still works.
-        cols = [r[1] for r in conn.execute('PRAGMA table_info(users)').fetchall()]
-        if 'is_admin' not in cols:
-            conn.execute('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0')
+        # Migration for databases created BEFORE the admin feature: add is_admin
+        # if it's missing. Postgres has ADD COLUMN IF NOT EXISTS; SQLite doesn't,
+        # so for SQLite we check the column list first.
+        if USE_PG:
+            conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin INTEGER NOT NULL DEFAULT 0')
+        else:
+            cols = [r[1] for r in conn.execute('PRAGMA table_info(users)').fetchall()]
+            if 'is_admin' not in cols:
+                conn.execute('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0')
         # TABLE 2 — games. One row per finished game.
         conn.execute('''
             CREATE TABLE IF NOT EXISTS games (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                ''' + id_col + ''',
                 white      TEXT,
                 black      TEXT,
-                result     TEXT,     -- 'white' | 'black' | 'draw'
-                moves      INTEGER,  -- number of half-moves played
+                result     TEXT,
+                moves      INTEGER,
                 played_at  TEXT NOT NULL
             )
         ''')
@@ -118,22 +175,25 @@ def ensure_admin():
     Runs on every startup; creates the account the first time."""
     pwh = hash_password(ADMIN_PASSWORD)
     now = datetime.now().strftime('%Y-%m-%d %H:%M')
-    with db_lock, sqlite3.connect(DB_PATH) as conn:
+    with db_lock, db_connect() as conn:
         try:
-            row = conn.execute('SELECT id FROM users WHERE name = ?', (ADMIN_NAME,)).fetchone()
+            row = conn.execute(q('SELECT id FROM users WHERE name = ?'), (ADMIN_NAME,)).fetchone()
             if row:
                 # Already there — just make sure it is marked as an admin.
-                conn.execute('UPDATE users SET is_admin = 1 WHERE name = ?', (ADMIN_NAME,))
+                conn.execute(q('UPDATE users SET is_admin = 1 WHERE name = ?'), (ADMIN_NAME,))
             else:
                 conn.execute(
-                    'INSERT INTO users (name, password_hash, created_at, is_admin) VALUES (?, ?, ?, 1)',
+                    q('INSERT INTO users (name, password_hash, created_at, is_admin) VALUES (?, ?, ?, 1)'),
                     (ADMIN_NAME, pwh, now)
                 )
             conn.commit()
-        except sqlite3.IntegrityError:
+        except DB_INTEGRITY:
             # Rare: the admin password is already used by another account, so the
-            # UNIQUE(password_hash) rule blocks the insert. The seed is skipped.
-            pass
+            # UNIQUE(password_hash) rule blocks the insert. Roll back and skip.
+            try:
+                conn.rollback()
+            except Exception:
+                pass
 
 
 def hash_password(pw):
@@ -244,17 +304,17 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({'ok': False, 'error': 'Username must be 20 characters or fewer.'})
             return
         pwh = hash_password(password)
-        with db_lock, sqlite3.connect(DB_PATH) as conn:
+        with db_lock, db_connect() as conn:
             # Rule 1: username must be unused.
-            if conn.execute('SELECT 1 FROM users WHERE name = ?', (name,)).fetchone():
+            if conn.execute(q('SELECT 1 FROM users WHERE name = ?'), (name,)).fetchone():
                 self.send_json({'ok': False, 'error': 'That username is already taken.'})
                 return
             # Rule 2: password must be unused (the assignment's "no repetition").
-            if conn.execute('SELECT 1 FROM users WHERE password_hash = ?', (pwh,)).fetchone():
+            if conn.execute(q('SELECT 1 FROM users WHERE password_hash = ?'), (pwh,)).fetchone():
                 self.send_json({'ok': False, 'error': 'That password is already in use — please pick another.'})
                 return
             conn.execute(
-                'INSERT INTO users (name, password_hash, created_at) VALUES (?, ?, ?)',
+                q('INSERT INTO users (name, password_hash, created_at) VALUES (?, ?, ?)'),
                 (name, pwh, datetime.now().strftime('%Y-%m-%d %H:%M'))
             )
             conn.commit()
@@ -265,9 +325,9 @@ class Handler(SimpleHTTPRequestHandler):
         name = (data.get('name') or '').strip()
         password = data.get('password') or ''
         pwh = hash_password(password)
-        with db_lock, sqlite3.connect(DB_PATH) as conn:
+        with db_lock, db_connect() as conn:
             row = conn.execute(
-                'SELECT name, is_admin FROM users WHERE name = ? AND password_hash = ?',
+                q('SELECT name, is_admin FROM users WHERE name = ? AND password_hash = ?'),
                 (name, pwh)
             ).fetchone()
         if row:
@@ -284,10 +344,10 @@ class Handler(SimpleHTTPRequestHandler):
         name = (data.get('name') or '').strip()
         password = data.get('password') or ''
         pwh = hash_password(password)
-        with db_lock, sqlite3.connect(DB_PATH) as conn:
+        with db_lock, db_connect() as conn:
             # Verify the requester really is an admin before handing over anything.
             me = conn.execute(
-                'SELECT is_admin FROM users WHERE name = ? AND password_hash = ?',
+                q('SELECT is_admin FROM users WHERE name = ? AND password_hash = ?'),
                 (name, pwh)
             ).fetchone()
             if not me or not me[0]:
@@ -300,7 +360,7 @@ class Handler(SimpleHTTPRequestHandler):
             for r in rows:
                 uname = r[0]
                 games = conn.execute(
-                    'SELECT COUNT(*) FROM games WHERE white = ? OR black = ?', (uname, uname)
+                    q('SELECT COUNT(*) FROM games WHERE white = ? OR black = ?'), (uname, uname)
                 ).fetchone()[0]
                 # Note: we send the username and stats, NOT the password — we only
                 # store a one-way hash of it, so the real password can't be shown.
@@ -362,16 +422,16 @@ class Handler(SimpleHTTPRequestHandler):
         if result not in ('white', 'black', 'draw'):
             self.send_json({'ok': False, 'error': 'bad result'}, status=400)
             return
-        with db_lock, sqlite3.connect(DB_PATH) as conn:
+        with db_lock, db_connect() as conn:
             conn.execute(
-                'INSERT INTO games (white, black, result, moves, played_at) VALUES (?, ?, ?, ?, ?)',
+                q('INSERT INTO games (white, black, result, moves, played_at) VALUES (?, ?, ?, ?, ?)'),
                 (white, black, result, nmoves, datetime.now().strftime('%Y-%m-%d %H:%M'))
             )
             conn.commit()
         self.send_json({'ok': True})
 
     def handle_history(self):
-        with db_lock, sqlite3.connect(DB_PATH) as conn:
+        with db_lock, db_connect() as conn:
             rows = conn.execute(
                 'SELECT white, black, result, moves, played_at FROM games ORDER BY id DESC LIMIT 20'
             ).fetchall()

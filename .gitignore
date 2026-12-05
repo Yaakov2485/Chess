@@ -8,3 +8,7 @@ chess.db-shm
 # Python cache files
 __pycache__/
 *.pyc
+
+# Local secrets / Neon connection string
+.env
+.env.local

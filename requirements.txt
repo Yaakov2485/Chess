@@ -1,3 +1,4 @@
-# This project uses ONLY the Python standard library — there are no packages
-# to install. This file exists so hosting platforms (like Render) detect the
-# project as Python. It's intentionally empty of dependencies.
+# The Postgres driver, used when DATABASE_URL is set (e.g. Neon on Render).
+# Without DATABASE_URL the app falls back to Python's built-in sqlite3, which
+# needs no package — but hosts install this so Postgres mode works online.
+psycopg[binary]==3.3.9
